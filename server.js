@@ -5,6 +5,7 @@ const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
 const cheerio = require("cheerio");
+const { imageMimeType } = require("./image-types");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -14,8 +15,7 @@ app.use(express.static(path.join(__dirname, "public")));
 const MAX_BYTES = 5 * 1024 * 1024;
 const TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 20;
-const MEDIA_EXTENSIONS = /\.(mp4|m4v|webm|ogg|ogv|mov|avi|mkv|mp3|m4a|aac|wav|flac|opus|jpg|jpeg|png|gif|webp|avif|bmp|svg|heic|heif|ico|tif|tiff)$/i;
-const IMAGE_EXTENSIONS = /\.(jpg|jpeg|png|gif|webp|avif|bmp|svg|heic|heif|ico|tif|tiff)$/i;
+const MEDIA_EXTENSIONS = /\.(mp4|m4v|webm|ogg|ogv|mov|avi|mkv|mp3|m4a|aac|wav|flac|opus|jpg|jpeg|jpe|jfif|png|apng|gif|webp|avif|bmp|svg|heic|heif|ico|tif|tiff|jxl)$/i;
 const AUDIO_EXTENSIONS = /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/i;
 
 function mediaUrl(value, baseUrl) {
@@ -580,15 +580,14 @@ app.get("/view", async (req, res) => {
 
     const result = await fetchPublic(req.query.url);
     const type = result.type.toLowerCase();
+    const imageType = imageMimeType(result.url.href, type, result.data);
     const isVideo =
       type.startsWith("video/") ||
       /\.(mp4|m4v|webm|ogv|ogg|mov|avi|mkv)(?:[?#]|$)/i.test(result.url.href);
     const isAudio =
       type.startsWith("audio/") ||
       AUDIO_EXTENSIONS.test(result.url.href);
-    const isImage =
-      type.startsWith("image/") ||
-      IMAGE_EXTENSIONS.test(result.url.href);
+    const isImage = Boolean(imageType);
 
     if (isVideo) {
       const source = "/media?url=" + encodeURIComponent(result.url.href);
@@ -630,8 +629,12 @@ app.get("/view", async (req, res) => {
     }
 
     if (isImage) {
-      res.setHeader("Content-Type", type.split(";")[0]);
+      res.setHeader("Content-Type", imageType || "application/octet-stream");
       res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+      );
       res.send(result.data);
       return;
     }
@@ -726,10 +729,11 @@ app.get("/media", async (req, res) => {
       }
 
       const type = String(upstream.headers["content-type"] || "").toLowerCase();
+      const imageType = imageMimeType(url.href, type);
       if (
         !type.startsWith("video/") &&
         !type.startsWith("audio/") &&
-        !type.startsWith("image/") &&
+        !imageType &&
         !type.startsWith("application/octet-stream")
       ) {
         upstream.resume();
@@ -737,7 +741,16 @@ app.get("/media", async (req, res) => {
       }
 
       res.status(upstream.statusCode || 200);
-      res.setHeader("Content-Type", type.split(";")[0] || "application/octet-stream");
+      res.setHeader(
+        "Content-Type",
+        imageType || type.split(";")[0] || "application/octet-stream"
+      );
+      if (imageType === "image/svg+xml") {
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        );
+      }
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader("Cache-Control", "public, max-age=300");
       if (upstream.headers["content-length"]) {
@@ -776,9 +789,10 @@ app.get("/resource", async (req, res) => {
       range ? 50 * 1024 * 1024 : MAX_BYTES
     );
     const type = result.type.toLowerCase();
+    const imageType = imageMimeType(result.url.href, type, result.data);
 
     const allowed =
-      type.startsWith("image/") ||
+      Boolean(imageType) ||
       type.startsWith("video/") ||
       type.startsWith("audio/") ||
       type.includes("text/css") ||
@@ -803,7 +817,7 @@ app.get("/resource", async (req, res) => {
 
     res.setHeader(
       "Content-Type",
-      type.split(";")[0] || "application/octet-stream"
+      imageType || type.split(";")[0] || "application/octet-stream"
     );
     if (result.status === 206) {
       res.status(206);

@@ -4,6 +4,7 @@ const { spawn } = require("node:child_process");
 const net = require("node:net");
 const path = require("node:path");
 const { after, before, test } = require("node:test");
+const { imageMimeType } = require("../image-types");
 
 let server;
 let origin;
@@ -65,4 +66,22 @@ test("Chromebook local HTML contains valid client-side JavaScript", async () => 
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script, "expected an inline browser script");
   assert.doesNotThrow(() => new Function(script));
+  assert.match(html, /id="openDirect"/);
+});
+
+test("recognizes common image formats from their URL extension", () => {
+  assert.equal(imageMimeType("https://images.example/photo.JPEG"), "image/jpeg");
+  assert.equal(imageMimeType("https://images.example/animation.apng"), "image/apng");
+  assert.equal(imageMimeType("https://images.example/photo.avif"), "image/avif");
+  assert.equal(imageMimeType("https://images.example/photo.svg"), "image/svg+xml");
+  assert.equal(imageMimeType("https://images.example/photo.heic"), "image/heic");
+  assert.equal(imageMimeType("https://images.example/photo.jxl"), "image/jxl");
+});
+
+test("detects image types when the server omits or mislabels Content-Type", () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const webp = Buffer.from("RIFF0000WEBP", "ascii");
+  assert.equal(imageMimeType("https://images.example/file", "application/octet-stream", png), "image/png");
+  assert.equal(imageMimeType("https://images.example/file", "", webp), "image/webp");
+  assert.equal(imageMimeType("https://images.example/file", "text/plain", Buffer.from("not an image")), null);
 });

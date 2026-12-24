@@ -80,6 +80,7 @@
       <button type="submit">開く</button>
       <button id="back" type="button" disabled>戻る</button>
       <button id="forward" type="button" disabled>進む</button>
+      <button id="openDirect" type="button">直接開く</button>
     </form>
     <p id="status" role="status">RenderサーバーURLを入力してください。</p>
   </header>
@@ -94,6 +95,7 @@
     const status = document.getElementById("status");
     const back = document.getElementById("back");
     const forward = document.getElementById("forward");
+    const openDirect = document.getElementById("openDirect");
     let history = [];
     let historyIndex = -1;
 
@@ -179,6 +181,19 @@
     });
     forward.addEventListener("click", () => {
       if (historyIndex < history.length - 1) navigate(history[++historyIndex], false);
+    });
+    openDirect.addEventListener("click", () => {
+      const value = addressInput.value.trim();
+      try {
+        const url = new URL(/^https?:\/\//i.test(value) ? value : "https://" + value);
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+          throw new Error();
+        }
+        window.open(url.href, "_blank", "noopener,noreferrer");
+        status.textContent = "Chromebookから直接開きました。ポップアップがブロックされた場合は許可してください。";
+      } catch {
+        status.textContent = "直接開くには、認証情報を含まない有効なWebサイトURLを入力してください。";
+      }
     });
     serverInput.addEventListener("change", () => {
       try {
