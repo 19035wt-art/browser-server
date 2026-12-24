@@ -4,7 +4,9 @@ const { spawn } = require("node:child_process");
 const net = require("node:net");
 const path = require("node:path");
 const { Readable } = require("node:stream");
+const vm = require("node:vm");
 const { after, before, test } = require("node:test");
+const { dynamicImageProxyScript } = require("../dynamic-image-proxy");
 const { imageMimeType } = require("../image-types");
 const { IMAGE_VIEWER_CSP, imageViewerHtml } = require("../image-viewer");
 const { readStreamPrefix } = require("../read-stream-prefix");
@@ -96,6 +98,82 @@ test("image viewer allows its same-origin image without sandboxing its origin", 
   assert.match(html, /viewer-address/);
   assert.match(IMAGE_VIEWER_CSP, /img-src 'self'/);
   assert.doesNotMatch(IMAGE_VIEWER_CSP, /\bsandbox\b/);
+});
+
+test("dynamic image proxy rewrites image URLs added by page scripts", () => {
+  const script = dynamicImageProxyScript("https://images.example/gallery/page.html");
+  let onMutations;
+
+  class Element {
+    constructor(name, attributes = {}) {
+      this.nodeType = 1;
+      this.name = name;
+      this.attributes = new Map(Object.entries(attributes));
+      this.children = [];
+    }
+
+    matches(selector) {
+      return selector.split(",").includes(this.name);
+    }
+
+    querySelectorAll(selector) {
+      return this.children.flatMap(child => [
+        ...(child.matches(selector) ? [child] : []),
+        ...child.querySelectorAll(selector)
+      ]);
+    }
+
+    getAttribute(name) {
+      return this.attributes.get(name) || null;
+    }
+
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+    }
+  }
+
+  assert.doesNotThrow(() => new Function(script));
+
+  const image = new Element("img");
+  const root = new Element("html");
+  root.children.push(image);
+  vm.runInNewContext(script, {
+    URL,
+    document: { documentElement: root },
+    encodeURIComponent,
+    location: { href: "https://viewer.example/" },
+    MutationObserver: class {
+      constructor(callback) {
+        onMutations = callback;
+      }
+
+      observe() {}
+    }
+  });
+
+  image.setAttribute("src", "https://images.example/gallery/large.jpg");
+  onMutations([{ type: "attributes", target: image }]);
+  assert.equal(
+    image.getAttribute("src"),
+    "/media?url=https%3A%2F%2Fimages.example%2Fgallery%2Flarge.jpg"
+  );
+
+  const addedImage = new Element("img", {
+    src: "https://images.example/gallery/added.jpg"
+  });
+  root.children.push(addedImage);
+  onMutations([{ type: "childList", addedNodes: [addedImage] }]);
+  assert.equal(
+    addedImage.getAttribute("src"),
+    "/media?url=https%3A%2F%2Fimages.example%2Fgallery%2Fadded.jpg"
+  );
+
+  image.setAttribute(
+    "srcset",
+    "https://images.example/gallery/small.jpg 1x, https://images.example/gallery/large.jpg 2x"
+  );
+  onMutations([{ type: "attributes", target: image }]);
+  assert.match(image.getAttribute("srcset"), /\/media\?url=/);
 });
 
 test("sniffs the prefix of a streaming response without losing its body", async () => {

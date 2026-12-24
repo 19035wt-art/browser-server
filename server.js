@@ -5,6 +5,7 @@ const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
 const cheerio = require("cheerio");
+const { dynamicImageProxyScript } = require("./dynamic-image-proxy");
 const { imageMimeType } = require("./image-types");
 const { IMAGE_VIEWER_CSP, imageViewerHtml } = require("./image-viewer");
 const { readStreamPrefix } = require("./read-stream-prefix");
@@ -328,6 +329,10 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
       `<meta name="viewer-address" content="${viewerAddress.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}">`
     );
   }
+
+  $("head").prepend(
+    `<script>${dynamicImageProxyScript(baseUrl)}</script>`
+  );
 
   // iframe以外の埋め込み要素を除去し、スクリプトは実行できるように保つ
   $("iframe, frame, object, embed, base").remove();
