@@ -6,6 +6,7 @@ const path = require("node:path");
 const { Readable } = require("node:stream");
 const { after, before, test } = require("node:test");
 const { imageMimeType } = require("../image-types");
+const { IMAGE_VIEWER_CSP, imageViewerHtml } = require("../image-viewer");
 const { readStreamPrefix } = require("../read-stream-prefix");
 
 let server;
@@ -86,6 +87,15 @@ test("detects image types when the server omits or mislabels Content-Type", () =
   assert.equal(imageMimeType("https://images.example/file", "application/octet-stream", png), "image/png");
   assert.equal(imageMimeType("https://images.example/file", "", webp), "image/webp");
   assert.equal(imageMimeType("https://images.example/file", "text/plain", Buffer.from("not an image")), null);
+});
+
+test("image viewer allows its same-origin image without sandboxing its origin", () => {
+  const html = imageViewerHtml("https://images.example/photo.png?size=large&x=1");
+
+  assert.match(html, /<img class="image" src="\/media\?url=/);
+  assert.match(html, /viewer-address/);
+  assert.match(IMAGE_VIEWER_CSP, /img-src 'self'/);
+  assert.doesNotMatch(IMAGE_VIEWER_CSP, /\bsandbox\b/);
 });
 
 test("sniffs the prefix of a streaming response without losing its body", async () => {

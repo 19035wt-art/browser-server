@@ -6,6 +6,7 @@ const https = require("node:https");
 const path = require("node:path");
 const cheerio = require("cheerio");
 const { imageMimeType } = require("./image-types");
+const { IMAGE_VIEWER_CSP, imageViewerHtml } = require("./image-viewer");
 const { readStreamPrefix } = require("./read-stream-prefix");
 
 const app = express();
@@ -37,19 +38,6 @@ function escapeHtml(value) {
     '"': "&quot;",
     "'": "&#39;"
   }[character]));
-}
-
-function imageViewerHtml(imageUrl) {
-  const address = escapeHtml(imageUrl);
-  const source = "/media?url=" + encodeURIComponent(imageUrl);
-  return "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
-    "<meta name=\"viewer-address\" content=\"" + address + "\">" +
-    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-    "<title>画像ビューア</title><style>" +
-    "html,body{width:100%;height:100%;margin:0}body{display:grid;place-items:center;background:#f7f8fa}" +
-    ".image{display:block;max-width:100%;max-height:100vh;width:auto;height:auto;object-fit:contain}" +
-    "</style></head><body><img class=\"image\" src=\"" +
-    escapeHtml(source) + "\" alt=\"表示画像\"></body></html>";
 }
 
 // 公開IPアドレスか確認する
@@ -645,10 +633,7 @@ app.get("/view", async (req, res) => {
     if (isImage) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader(
-        "Content-Security-Policy",
-        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
-      );
+      res.setHeader("Content-Security-Policy", IMAGE_VIEWER_CSP);
       res.send(imageViewerHtml(result.url.href));
       return;
     }
