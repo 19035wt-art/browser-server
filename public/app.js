@@ -52,7 +52,7 @@ function openPage(address, saveHistory = true) {
     }
   }, 20000);
 
-  if (/\.(mp4|m4v|mov|webm|ogv|ogg|avi|mkv|mp3|m4a|aac|wav|flac|opus|jpg|jpeg|png|gif|webp|avif|bmp|svg|heic|heif|ico|tif|tiff)(?:[?#]|$)/i.test(url.href)) {
+  if (/\.(mp4|m4v|mov|webm|ogv|ogg|oga|avi|mkv|mp3|m4a|aac|wav|flac|opus|jpg|jpeg|jpe|jfif|png|apng|gif|webp|avif|bmp|svg|heic|heif|ico|tif|tiff|jxl)(?:[?#]|$)/i.test(url.href)) {
     viewer.src = "/media?url=" + encodeURIComponent(url.href);
   } else {
     viewer.src = "/view?url=" + encodeURIComponent(url.href);
