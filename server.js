@@ -6,6 +6,7 @@ const https = require("node:https");
 const path = require("node:path");
 const cheerio = require("cheerio");
 const { imageMimeType } = require("./image-types");
+const { readStreamPrefix } = require("./read-stream-prefix");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -729,7 +730,8 @@ app.get("/media", async (req, res) => {
       }
 
       const type = String(upstream.headers["content-type"] || "").toLowerCase();
-      const imageType = imageMimeType(url.href, type);
+      const { prefix, ended } = await readStreamPrefix(upstream);
+      const imageType = imageMimeType(url.href, type, prefix);
       if (
         !type.startsWith("video/") &&
         !type.startsWith("audio/") &&
@@ -760,7 +762,12 @@ app.get("/media", async (req, res) => {
         res.setHeader("Content-Range", upstream.headers["content-range"]);
       }
       upstream.on("error", error => res.destroy(error));
-      upstream.pipe(res);
+      if (ended) {
+        res.end(prefix);
+      } else {
+        res.write(prefix);
+        upstream.pipe(res);
+      }
       return;
     }
 

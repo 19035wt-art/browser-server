@@ -3,8 +3,10 @@ const { readFile } = require("node:fs/promises");
 const { spawn } = require("node:child_process");
 const net = require("node:net");
 const path = require("node:path");
+const { Readable } = require("node:stream");
 const { after, before, test } = require("node:test");
 const { imageMimeType } = require("../image-types");
+const { readStreamPrefix } = require("../read-stream-prefix");
 
 let server;
 let origin;
@@ -84,4 +86,23 @@ test("detects image types when the server omits or mislabels Content-Type", () =
   assert.equal(imageMimeType("https://images.example/file", "application/octet-stream", png), "image/png");
   assert.equal(imageMimeType("https://images.example/file", "", webp), "image/webp");
   assert.equal(imageMimeType("https://images.example/file", "text/plain", Buffer.from("not an image")), null);
+});
+
+test("sniffs the prefix of a streaming response without losing its body", async () => {
+  const stream = Readable.from([Buffer.from("first"), Buffer.from("second")]);
+  const { prefix, ended } = await readStreamPrefix(stream, 8);
+
+  assert.equal(ended, false);
+  const chunks = [prefix];
+  for await (const chunk of stream) chunks.push(chunk);
+  assert.equal(Buffer.concat(chunks).toString(), "firstsecond");
+});
+
+test("returns small streams that end before the sniffing limit", async () => {
+  const { prefix, ended } = await readStreamPrefix(
+    Readable.from([Buffer.from("small image")]),
+    1024
+  );
+  assert.equal(ended, true);
+  assert.equal(prefix.toString(), "small image");
 });
