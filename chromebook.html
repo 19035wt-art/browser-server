@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="ja">
 <head>
@@ -85,7 +86,8 @@
     <p id="status" role="status">RenderサーバーURLを入力してください。</p>
   </header>
   <main>
-    <iframe id="viewer" title="Webページ" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+    <iframe id="viewer" title="Webページ"
+      sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
   </main>
   <script>
     const serverInput = document.getElementById("server");
@@ -96,6 +98,7 @@
     const back = document.getElementById("back");
     const forward = document.getElementById("forward");
     const openDirect = document.getElementById("openDirect");
+
     let history = [];
     let historyIndex = -1;
 
@@ -106,9 +109,11 @@
     function serverOrigin() {
       const value = serverInput.value.trim();
       const url = new URL(value);
+
       if (!["http:", "https:"].includes(url.protocol)) {
         throw new Error("RenderサーバーはHTTPまたはHTTPSのURLを指定してください。");
       }
+
       return url.origin;
     }
 
@@ -119,6 +124,7 @@
 
     function navigate(item, save = true) {
       let base;
+
       try {
         base = serverOrigin();
       } catch (error) {
@@ -135,13 +141,26 @@
         history.push(item);
         historyIndex = history.length - 1;
       }
+
       updateHistoryButtons();
 
       if (item.startsWith("search:")) {
         const query = item.slice(7);
         addressInput.value = query;
-        viewer.src = base + "/search?q=" + encodeURIComponent(query);
-        status.textContent = "検索中…";
+
+        const googleUrl =
+          "https://www.google.com/search?q=" +
+          encodeURIComponent(query) + "&hl=ja";
+
+        const searchTab = window.open(googleUrl, "_blank");
+
+        if (searchTab) searchTab.opener = null;
+
+        status.textContent = searchTab
+          ? "Google検索を新しいタブで開きました。"
+          : "ポップアップがブロックされました。ブラウザの設定でこのページのポップアップを許可してください。";
+
+        return;
       } else {
         addressInput.value = item;
         viewer.src = base + "/view?url=" + encodeURIComponent(item);
@@ -151,20 +170,27 @@
 
     form.addEventListener("submit", event => {
       event.preventDefault();
+
       const value = addressInput.value.trim();
       if (!value) return;
 
-      const looksLikeUrl = /^https?:\/\//i.test(value) ||
+      const looksLikeUrl =
+        /^https?:\/\//i.test(value) ||
         /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:[/?#]|$)/i.test(value) ||
         /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value);
+
       if (!looksLikeUrl) {
         navigate("search:" + value);
         return;
       }
 
       try {
-        const url = new URL(/^https?:\/\//i.test(value) ? value : "https://" + value);
+        const url = new URL(
+          /^https?:\/\//i.test(value) ? value : "https://" + value
+        );
+
         if (!["http:", "https:"].includes(url.protocol)) throw new Error();
+
         navigate(url.href);
       } catch {
         status.textContent = "URLを確認してください。";
@@ -176,30 +202,51 @@
         status.textContent = "表示しました。";
       }
     });
+
     back.addEventListener("click", () => {
-      if (historyIndex > 0) navigate(history[--historyIndex], false);
-    });
-    forward.addEventListener("click", () => {
-      if (historyIndex < history.length - 1) navigate(history[++historyIndex], false);
-    });
-    openDirect.addEventListener("click", () => {
-      const value = addressInput.value.trim();
-      try {
-        const url = new URL(/^https?:\/\//i.test(value) ? value : "https://" + value);
-        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-          throw new Error();
-        }
-        window.open(url.href, "_blank", "noopener,noreferrer");
-        status.textContent = "Chromebookから直接開きました。ポップアップがブロックされた場合は許可してください。";
-      } catch {
-        status.textContent = "直接開くには、認証情報を含まない有効なWebサイトURLを入力してください。";
+      if (historyIndex > 0) {
+        navigate(history[--historyIndex], false);
       }
     });
+
+    forward.addEventListener("click", () => {
+      if (historyIndex < history.length - 1) {
+        navigate(history[++historyIndex], false);
+      }
+    });
+
+    openDirect.addEventListener("click", () => {
+      const value = addressInput.value.trim();
+
+      try {
+        const url = new URL(
+          /^https?:\/\//i.test(value) ? value : "https://" + value
+        );
+
+        if (
+          !["http:", "https:"].includes(url.protocol) ||
+          url.username ||
+          url.password
+        ) {
+          throw new Error();
+        }
+
+        window.open(url.href, "_blank", "noopener,noreferrer");
+
+        status.textContent =
+          "Chromebookから直接開きました。ポップアップがブロックされた場合は許可してください。";
+      } catch {
+        status.textContent =
+          "直接開くには、認証情報を含まない有効なWebサイトURLを入力してください。";
+      }
+    });
+
     serverInput.addEventListener("change", () => {
       try {
         localStorage.setItem("browserServerUrl", serverOrigin());
       } catch {}
     });
+
     updateHistoryButtons();
   </script>
 </body>
