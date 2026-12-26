@@ -270,11 +270,10 @@ function pageUrl(value, baseUrl) {
   }
 }
 
-// CSSのURLをプロキシ経由にする
+// CSSのURLを書き換える
 function rewriteCss(css, baseUrl) {
   const imports = [];
 
-  // @importを先に退避して、二重変換を防ぐ
   css = css.replace(
     /@import\s+(?:url\(\s*)?(['"]?)([^'")\s;]+)\1\s*\)?/gi,
     (whole, quote, value) => {
@@ -287,7 +286,6 @@ function rewriteCss(css, baseUrl) {
     }
   );
 
-  // CSS内の画像・フォントなど
   css = css.replace(
     /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
     (whole, quote, value) => {
@@ -296,7 +294,6 @@ function rewriteCss(css, baseUrl) {
     }
   );
 
-  // @importを元に戻す
   imports.forEach((value, index) => {
     css = css.replace(`___CSS_IMPORT_${index}___`, value);
   });
@@ -334,29 +331,28 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
     `<script>${dynamicImageProxyScript(baseUrl)}</script>`
   );
 
-  // iframe以外の埋め込み要素を除去し、スクリプトは実行できるように保つ
   $("iframe, frame, object, embed, base").remove();
   $('meta[http-equiv="refresh" i]').remove();
-  // 検索フォームなどをプロキシ経由で送信する
   $("[formaction]").removeAttr("formaction");
   $("[formmethod]").removeAttr("formmethod");
+
   $("form").each((_, element) => {
     const form = $(element);
     const action = form.attr("action") || baseUrl;
     const destination = new URL(action, baseUrl).href;
 
     form.attr("action", "/form/" + Buffer.from(destination).toString("base64url"));
-
-    // 今回はGETフォームとして扱う
     form.attr("method", "get");
     form.removeAttr("target");
     form.removeAttr("enctype");
   });
+
   $("*").each((_, element) => {
     const el = $(element);
 
     if (el.attr("src")) {
       const source = el.attr("src");
+
       if (el.is("img, video, audio, source") || MEDIA_EXTENSIONS.test(source)) {
         el.attr("src", mediaUrl(source, baseUrl));
       } else {
@@ -394,27 +390,7 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
       ) {
         el.attr("href", resourceUrl(href, baseUrl));
       } else if (el.is("a")) {
-        let linkTarget = href;
-
-        try {
-          const resolved = new URL(href, baseUrl);
-          const duckduckgoHosts = [
-            "duckduckgo.com",
-            "www.duckduckgo.com",
-            "html.duckduckgo.com"
-          ];
-
-          if (duckduckgoHosts.includes(resolved.hostname.toLowerCase())) {
-            const uddg = resolved.searchParams.get("uddg");
-            if (uddg) linkTarget = uddg;
-
-            const destination = resolved.pathname === "/l/" &&
-              resolved.searchParams.get("uddg");
-            if (destination) linkTarget = destination;
-          }
-        } catch {}
-
-        el.attr("href", pageUrl(linkTarget, baseUrl));
+        el.attr("href", pageUrl(href, baseUrl));
         el.removeAttr("target");
       } else {
         el.removeAttr("href");
@@ -431,7 +407,7 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
   return $.html();
 }
 
-// ページ本体
+// Google検索
 app.get("/search", async (req, res) => {
   try {
     if (typeof req.query.q !== "string") {
@@ -448,9 +424,10 @@ app.get("/search", async (req, res) => {
       throw new Error("検索語が長すぎます");
     }
 
-    const target = new URL("https://search.yahoo.co.jp/search");
-    target.searchParams.set("p", query);
-    target.searchParams.set("ei", "UTF-8");
+    const target = new URL("https://www.google.com/search");
+    target.searchParams.set("q", query);
+    target.searchParams.set("hl", "ja");
+    target.searchParams.set("num", "10");
 
     const result = await fetchPublic(target.href);
 
@@ -461,93 +438,92 @@ app.get("/search", async (req, res) => {
     const $ = cheerio.load(result.data.toString("utf8"));
     const results = [];
     const seenUrls = new Set();
-    const resultLinks = $('a.sw-Card__titleInner[href]');
-    const legacyLinks = resultLinks.length
-      ? null
-      : $("#web > ol > li");
 
-    if (resultLinks.length) {
-      resultLinks.each((_, linkElement) => {
-        const link = $(linkElement);
-        const title = link.text().replace(/\s+/g, " ").trim();
-        const href = link.attr("href");
+    $("a").each((_, element) => {
+      const link = $(element);
+      const heading = link.find("h3").first();
 
-        if (title && href) {
-          try {
-            const destination = new URL(href, result.url);
-            if (
-              ["http:", "https:"].includes(destination.protocol) &&
-              destination.hostname !== "search.yahoo.co.jp" &&
-              !seenUrls.has(destination.href)
-            ) {
-              seenUrls.add(destination.href);
-              const card = link.closest("div");
-              results.push({
-                title,
-                url: destination.href,
-                description: card
-                  .find('[class*="Summary"], [class*="description"], [class*="Description"]')
-                  .first()
-                  .text()
-                  .replace(/\s+/g, " ")
-                  .trim()
-                  .slice(0, 500)
-              });
-            }
-          } catch {
-            // Skip malformed search result links.
+      if (!heading.length) return;
+
+      const title = heading.text().replace(/\s+/g, " ").trim();
+      let href = link.attr("href");
+
+      if (!title || !href) return;
+
+      try {
+        const destination = new URL(href, result.url);
+
+        if (destination.hostname === "www.google.com") {
+          const redirected =
+            destination.searchParams.get("url") ||
+            destination.searchParams.get("q");
+
+          if (redirected) {
+            href = redirected;
           }
         }
-      });
-    } else if (legacyLinks) {
-      legacyLinks.each((_, element) => {
-        const item = $(element);
-        const link = item.find("a[href]").first();
-        const title = link.text().replace(/\s+/g, " ").trim();
-        const href = link.attr("href");
 
-        if (title && href) {
-          try {
-            const destination = new URL(href, result.url);
-            if (
-              ["http:", "https:"].includes(destination.protocol) &&
-              destination.hostname !== "search.yahoo.co.jp" &&
-              !seenUrls.has(destination.href)
-            ) {
-              seenUrls.add(destination.href);
-              results.push({
-                title,
-                url: destination.href,
-                description: item.children("div").first().text().trim()
-              });
-            }
-          } catch {
-            // Skip malformed search result links.
-          }
+        const finalUrl = new URL(href, result.url);
+
+        if (
+          !["http:", "https:"].includes(finalUrl.protocol) ||
+          finalUrl.hostname.includes("google.") ||
+          seenUrls.has(finalUrl.href)
+        ) {
+          return;
         }
-      });
-    }
+
+        seenUrls.add(finalUrl.href);
+
+        const container = link.closest("div.MjjYud").length
+          ? link.closest("div.MjjYud")
+          : link.parent().parent();
+
+        const description = container
+          .text()
+          .replace(/\s+/g, " ")
+          .replace(title, "")
+          .trim()
+          .slice(0, 500);
+
+        results.push({
+          title,
+          url: finalUrl.href,
+          description
+        });
+      } catch {
+        // 不正な検索結果はスキップ
+      }
+    });
 
     const items = results.map(item => {
       const href = "/view?url=" + encodeURIComponent(item.url);
+
       return "<li><h2><a href=\"" + escapeHtml(href) + "\">" +
         escapeHtml(item.title) + "</a></h2>" +
         (item.description
-          ? "<p>" + escapeHtml(item.description.slice(0, 500)) + "</p>"
+          ? "<p>" + escapeHtml(item.description) + "</p>"
           : "") +
         "<small>" + escapeHtml(item.url) + "</small></li>";
     }).join("");
+
     const html =
       "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
       "<meta name=\"viewer-address\" content=\"search:" + escapeHtml(query) + "\">" +
-      "<title>" + escapeHtml(query) + " - 検索結果</title><style>" +
-      "body{margin:0;background:#f7f8fa;color:#222;font:16px/1.6 Arial,sans-serif}" +
-      "main{max-width:850px;margin:24px auto;padding:0 20px}h1{font-size:22px}" +
-      "ol{padding-left:24px}li{margin:24px 0}h2{font-size:19px;margin:0}" +
-      "a{color:#1458a6}p{margin:6px 0}small{color:#666;overflow-wrap:anywhere}" +
+      "<title>" + escapeHtml(query) + " - Google検索</title><style>" +
+      "body{margin:0;background:#fff;color:#202124;font:16px/1.6 Arial,sans-serif}" +
+      "main{max-width:850px;margin:24px auto;padding:0 20px}" +
+      "h1{font-size:22px;font-weight:400}" +
+      "ol{padding-left:24px}" +
+      "li{margin:24px 0}" +
+      "h2{font-size:19px;font-weight:400;margin:0}" +
+      "a{color:#1a0dab;text-decoration:none}" +
+      "a:hover{text-decoration:underline}" +
+      "p{margin:6px 0;color:#4d5156}" +
+      "small{color:#5f6368;overflow-wrap:anywhere}" +
       "</style></head><body><main><h1>「" + escapeHtml(query) +
-      "」の検索結果</h1>" +
+      "」のGoogle検索結果</h1>" +
       (items
         ? "<ol>" + items + "</ol>"
         : "<p>検索結果が見つかりませんでした。</p>") +
@@ -580,6 +556,7 @@ app.get("/view", async (req, res) => {
     }
 
     const requestedUrl = new URL(req.query.url);
+
     if (MEDIA_EXTENSIONS.test(requestedUrl.pathname)) {
       res.redirect("/media?url=" + encodeURIComponent(requestedUrl.href));
       return;
@@ -588,22 +565,28 @@ app.get("/view", async (req, res) => {
     const result = await fetchPublic(req.query.url);
     const type = result.type.toLowerCase();
     const imageType = imageMimeType(result.url.href, type, result.data);
+
     const isVideo =
       type.startsWith("video/") ||
       /\.(mp4|m4v|webm|ogv|ogg|mov|avi|mkv)(?:[?#]|$)/i.test(result.url.href);
+
     const isAudio =
       type.startsWith("audio/") ||
       AUDIO_EXTENSIONS.test(result.url.href);
+
     const isImage = Boolean(imageType);
 
     if (isVideo) {
       const source = "/media?url=" + encodeURIComponent(result.url.href);
+
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("X-Content-Type-Options", "nosniff");
+
       res.setHeader(
         "Content-Security-Policy",
         "default-src 'none'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; form-action 'self'; base-uri 'none'"
       );
+
       res.send(
         "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
         "<meta name=\"viewer-address\" content=\"" +
@@ -616,14 +599,17 @@ app.get("/view", async (req, res) => {
         "\" type=\"" + (type.split(";")[0] || "video/mp4").replace(/"/g, "") +
         "\">このブラウザは動画再生に対応していません。</video></body></html>"
       );
+
       return;
     }
 
     if (isAudio) {
       const source = "/media?url=" + encodeURIComponent(result.url.href);
+
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; media-src 'self'; object-src 'none'");
+
       res.send(
         "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
         "<meta name=\"viewer-address\" content=\"" + result.url.href.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;") +
@@ -632,6 +618,7 @@ app.get("/view", async (req, res) => {
         "<body><audio class=\"audio\" controls autoplay preload=\"metadata\" src=\"" + source.replace(/&/g, "&amp;").replace(/"/g, "&quot;") +
         "\">このブラウザは音声再生に対応していません。</audio></body></html>"
       );
+
       return;
     }
 
@@ -682,6 +669,7 @@ app.get("/media", async (req, res) => {
   }
 
   let current;
+
   try {
     current = new URL(req.query.url);
   } catch {
@@ -694,6 +682,7 @@ app.get("/media", async (req, res) => {
       const { url, address } = await validateUrl(current.href);
       const transport = url.protocol === "https:" ? https : http;
       const family = ipaddr.parse(address).kind() === "ipv4" ? 4 : 6;
+
       const upstream = await new Promise((resolve, reject) => {
         const headers = {
           "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -701,6 +690,7 @@ app.get("/media", async (req, res) => {
           "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
           "Accept-Encoding": "identity"
         };
+
         if (req.headers.range) headers.Range = req.headers.range;
 
         const request = transport.request(url, {
@@ -735,6 +725,7 @@ app.get("/media", async (req, res) => {
       const type = String(upstream.headers["content-type"] || "").toLowerCase();
       const { prefix, ended } = await readStreamPrefix(upstream);
       const imageType = imageMimeType(url.href, type, prefix);
+
       if (
         !type.startsWith("video/") &&
         !type.startsWith("audio/") &&
@@ -746,31 +737,39 @@ app.get("/media", async (req, res) => {
       }
 
       res.status(upstream.statusCode || 200);
+
       res.setHeader(
         "Content-Type",
         imageType || type.split(";")[0] || "application/octet-stream"
       );
+
       if (imageType === "image/svg+xml") {
         res.setHeader(
           "Content-Security-Policy",
           "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         );
       }
+
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader("Cache-Control", "public, max-age=300");
+
       if (upstream.headers["content-length"]) {
         res.setHeader("Content-Length", upstream.headers["content-length"]);
       }
+
       if (upstream.headers["content-range"]) {
         res.setHeader("Content-Range", upstream.headers["content-range"]);
       }
+
       upstream.on("error", error => res.destroy(error));
+
       if (ended) {
         res.end(prefix);
       } else {
         res.write(prefix);
         upstream.pipe(res);
       }
+
       return;
     }
 
@@ -793,11 +792,13 @@ app.get("/resource", async (req, res) => {
 
     const range = req.headers.range;
     const rangeHeaders = range ? { Range: range } : {};
+
     const result = await fetchPublic(
       req.query.url,
       rangeHeaders,
       range ? 50 * 1024 * 1024 : MAX_BYTES
     );
+
     const type = result.type.toLowerCase();
     const imageType = imageMimeType(result.url.href, type, result.data);
 
@@ -829,20 +830,25 @@ app.get("/resource", async (req, res) => {
       "Content-Type",
       imageType || type.split(";")[0] || "application/octet-stream"
     );
+
     if (result.status === 206) {
       res.status(206);
+
       if (result.headers["content-range"]) {
         res.setHeader("Content-Range", result.headers["content-range"]);
       }
+
       if (result.headers["accept-ranges"]) {
         res.setHeader("Accept-Ranges", result.headers["accept-ranges"]);
       }
+
       if (result.headers["content-length"]) {
         res.setHeader("Content-Length", result.headers["content-length"]);
       }
     } else {
       res.setHeader("Accept-Ranges", "bytes");
     }
+
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "public, max-age=300");
     res.send(output);
@@ -850,10 +856,12 @@ app.get("/resource", async (req, res) => {
     res.status(400).send(error.message || "取得できませんでした");
   }
 });
+
 app.get(["/form", "/form/:destination"], async (req, res) => {
   try {
     const hasPathDestination = typeof req.params.destination === "string";
     const submittedUrls = req.query.url;
+
     const destinationUrl = hasPathDestination
       ? Buffer.from(req.params.destination, "base64url").toString("utf8")
       : Array.isArray(submittedUrls)
@@ -874,6 +882,7 @@ app.get(["/form", "/form/:destination"], async (req, res) => {
         const values = key === "url" && !hasPathDestination
           ? value.slice(1)
           : value;
+
         values.forEach(item => target.searchParams.append(key, String(item)));
       } else {
         if (key === "url" && !hasPathDestination) continue;
@@ -895,6 +904,7 @@ app.get(["/form", "/form/:destination"], async (req, res) => {
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("X-Content-Type-Options", "nosniff");
+
     res.setHeader(
       "Content-Security-Policy",
       "default-src 'none'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-src 'none'"
@@ -907,6 +917,7 @@ app.get(["/form", "/form/:destination"], async (req, res) => {
     );
   }
 });
+
 app.get("/healthz", (req, res) => {
   res.status(200).type("text/plain").send("ok");
 });
