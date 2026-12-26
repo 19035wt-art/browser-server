@@ -1,3 +1,4 @@
+
 const express = require("express");
 const dns = require("node:dns").promises;
 const ipaddr = require("ipaddr.js");
@@ -407,7 +408,7 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
   return $.html();
 }
 
-// Google・DuckDuckGo・Bingの順に検索し、取得できた結果を表示する
+// Bing・DuckDuckGoのどちらか一方を選択して検索
 app.get("/search", async (req, res) => {
   try {
     if (typeof req.query.q !== "string") {
@@ -424,227 +425,191 @@ app.get("/search", async (req, res) => {
       throw new Error("検索語が長すぎます");
     }
 
-    const engines = [
-      {
-        name: "Google",
+    const requestedEngine =
+      typeof req.query.engine === "string"
+        ? req.query.engine.toLowerCase()
+        : "bing";
+
+    if (!["bing", "duckduckgo"].includes(requestedEngine)) {
+      throw new Error("検索エンジンの指定が正しくありません");
+    }
+
+    const engines = {
+      bing: {
+        name: "Bing",
         url: () => {
-          const target = new URL("https://www.google.com/search");
+          const target = new URL("https://www.bing.com/search");
           target.searchParams.set("q", query);
-          target.searchParams.set("hl", "ja");
-          target.searchParams.set("num", "10");
+          target.searchParams.set("count", "10");
+          target.searchParams.set("setlang", "ja");
+          target.searchParams.set("cc", "JP");
           return target.href;
         }
       },
-      {
+      duckduckgo: {
         name: "DuckDuckGo",
         url: () =>
           "https://html.duckduckgo.com/html/?q=" +
           encodeURIComponent(query) +
           "&kl=jp-jp"
-      },
-      {
-        name: "Bing",
-        url: () =>
-          "https://www.bing.com/search?q=" +
-          encodeURIComponent(query) +
-          "&count=10&setlang=ja&cc=JP"
       }
-    ];
+    };
 
-    const failures = [];
+    const engine = engines[requestedEngine];
     let results = [];
-    let usedEngine = "";
+    let failure = "";
 
-    for (const engine of engines) {
-      try {
-        const page = await fetchPublic(engine.url());
+    try {
+      const page = await fetchPublic(engine.url());
 
-        if (!page.type.toLowerCase().includes("text/html")) {
-          throw new Error("HTML以外の応答でした");
-        }
+      if (!page.type.toLowerCase().includes("text/html")) {
+        throw new Error("HTML以外の応答でした");
+      }
 
-        const html = page.data.toString("utf8");
+      const html = page.data.toString("utf8");
 
-        if (
-          /(captcha|unusual traffic|automated queries|verify you are human|アクセスが集中|ロボットではありません)/i.test(html)
-        ) {
-          throw new Error("検索サイト側で確認画面が表示されました");
-        }
+      if (
+        /(captcha|unusual traffic|automated queries|verify you are human|アクセスが集中|ロボットではありません)/i.test(html)
+      ) {
+        throw new Error("検索サイト側で確認画面が表示されました");
+      }
 
-        const $ = cheerio.load(html);
-        const found = [];
-        const seen = new Set();
-        const containers = [];
+      const $ = cheerio.load(html);
+      const found = [];
+      const seen = new Set();
+      const containers = [];
 
-        if (engine.name === "Google") {
-          $("a").each((_, element) => {
-            const anchor = $(element);
-            const heading = anchor.find("h3").first();
+      if (requestedEngine === "duckduckgo") {
+        $(
+          ".result, article[data-testid='result'], div[data-testid='result']"
+        ).each((_, element) => {
+          const box = $(element);
 
-            if (!heading.length) return;
+          const anchor = box.find(
+            "a.result__a, a[data-testid='result-title-a'], h2 a, h3 a"
+          ).first();
 
+          if (anchor.length) {
             containers.push({
               anchor,
-              title: heading.text(),
-              container: anchor.closest("div.MjjYud").length
-                ? anchor.closest("div.MjjYud")
-                : anchor.parent().parent()
+              title: anchor.text(),
+              container: box
             });
-          });
-        } else if (engine.name === "DuckDuckGo") {
-          $(
-            ".result, article[data-testid='result'], div[data-testid='result']"
-          ).each((_, element) => {
-            const box = $(element);
-
-            const anchor = box.find(
-              "a.result__a, a[data-testid='result-title-a'], h2 a, h3 a"
-            ).first();
-
-            if (anchor.length) {
-              containers.push({
-                anchor,
-                title: anchor.text(),
-                container: box
-              });
-            }
-          });
-        } else {
-          $("li.b_algo, .b_algo").each((_, element) => {
-            const box = $(element);
-            const anchor = box.find("h2 a").first();
-
-            if (anchor.length) {
-              containers.push({
-                anchor,
-                title: anchor.text(),
-                container: box
-              });
-            }
-          });
-        }
-
-        for (const entry of containers) {
-          const title = String(entry.title || "")
-            .replace(/\s+/g, " ")
-            .trim();
-
-          let href = entry.anchor.attr("href");
-
-          if (!title || !href) continue;
-
-          try {
-            let destination = new URL(href, page.url);
-
-            // DuckDuckGoのリダイレクトURLを変換
-            if (
-              engine.name === "DuckDuckGo" &&
-              destination.hostname.includes("duckduckgo.com")
-            ) {
-              const redirected = destination.searchParams.get("uddg");
-
-              if (redirected) {
-                destination = new URL(redirected);
-              }
-            }
-
-            // BingのリダイレクトURLを変換
-            if (
-              engine.name === "Bing" &&
-              destination.hostname.includes("bing.com") &&
-              destination.pathname.startsWith("/ck/")
-            ) {
-              let encoded = destination.searchParams.get("u") || "";
-
-              if (encoded.startsWith("a1")) {
-                encoded = encoded
-                  .slice(2)
-                  .replace(/-/g, "+")
-                  .replace(/_/g, "/");
-
-                while (encoded.length % 4) {
-                  encoded += "=";
-                }
-
-                try {
-                  destination = new URL(
-                    Buffer.from(encoded, "base64").toString("utf8")
-                  );
-                } catch {
-                  // 変換できないURLはそのまま扱う
-                }
-              }
-            }
-
-            // GoogleのリダイレクトURLを変換
-            if (
-              engine.name === "Google" &&
-              destination.hostname.includes("google.") &&
-              destination.pathname === "/url"
-            ) {
-              const redirected =
-                destination.searchParams.get("q") ||
-                destination.searchParams.get("url");
-
-              if (redirected) {
-                destination = new URL(redirected);
-              }
-            }
-
-            if (!["http:", "https:"].includes(destination.protocol)) {
-              continue;
-            }
-
-            if (
-              /(^|\.)(google\.com|bing\.com|duckduckgo\.com|google\.[a-z.]+)$/i.test(
-                destination.hostname
-              )
-            ) {
-              continue;
-            }
-
-            if (seen.has(destination.href)) {
-              continue;
-            }
-
-            seen.add(destination.href);
-
-            const description = entry.container
-              .text()
-              .replace(/\s+/g, " ")
-              .replace(title, "")
-              .trim()
-              .slice(0, 500);
-
-            found.push({
-              title,
-              url: destination.href,
-              description
-            });
-
-            if (found.length >= 10) {
-              break;
-            }
-          } catch {
-            // 不正な検索結果はスキップ
           }
-        }
+        });
+      } else {
+        $("li.b_algo, .b_algo").each((_, element) => {
+          const box = $(element);
+          const anchor = box.find("h2 a").first();
 
-        if (found.length) {
-          results = found;
-          usedEngine = engine.name;
-          break;
-        }
-
-        failures.push(
-          engine.name + ": 検索結果を読み取れませんでした"
-        );
-      } catch (error) {
-        failures.push(
-          engine.name + ": " +
-          String(error.message || "取得に失敗しました")
-        );
+          if (anchor.length) {
+            containers.push({
+              anchor,
+              title: anchor.text(),
+              container: box
+            });
+          }
+        });
       }
+
+      for (const entry of containers) {
+        const title = String(entry.title || "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        let href = entry.anchor.attr("href");
+
+        if (!title || !href) continue;
+
+        try {
+          let destination = new URL(href, page.url);
+
+          // DuckDuckGoのリダイレクトURLを変換
+          if (
+            requestedEngine === "duckduckgo" &&
+            destination.hostname.includes("duckduckgo.com")
+          ) {
+            const redirected = destination.searchParams.get("uddg");
+
+            if (redirected) {
+              destination = new URL(redirected);
+            }
+          }
+
+          // BingのリダイレクトURLを変換
+          if (
+            requestedEngine === "bing" &&
+            destination.hostname.includes("bing.com") &&
+            destination.pathname.startsWith("/ck/")
+          ) {
+            let encoded = destination.searchParams.get("u") || "";
+
+            if (encoded.startsWith("a1")) {
+              encoded = encoded
+                .slice(2)
+                .replace(/-/g, "+")
+                .replace(/_/g, "/");
+
+              while (encoded.length % 4) {
+                encoded += "=";
+              }
+
+              try {
+                destination = new URL(
+                  Buffer.from(encoded, "base64").toString("utf8")
+                );
+              } catch {
+                // 変換できないURLはそのまま扱う
+              }
+            }
+          }
+
+          if (!["http:", "https:"].includes(destination.protocol)) {
+            continue;
+          }
+
+          if (
+            /(^|\.)(bing\.com|duckduckgo\.com)$/i.test(
+              destination.hostname
+            )
+          ) {
+            continue;
+          }
+
+          if (seen.has(destination.href)) {
+            continue;
+          }
+
+          seen.add(destination.href);
+
+          const description = entry.container
+            .text()
+            .replace(/\s+/g, " ")
+            .replace(title, "")
+            .trim()
+            .slice(0, 500);
+
+          found.push({
+            title,
+            url: destination.href,
+            description
+          });
+
+          if (found.length >= 10) {
+            break;
+          }
+        } catch {
+          // 不正な検索結果はスキップ
+        }
+      }
+
+      if (!found.length) {
+        throw new Error("検索結果を読み取れませんでした");
+      }
+
+      results = found;
+    } catch (error) {
+      failure = String(error.message || "検索に失敗しました");
     }
 
     const items = results.map(item => {
@@ -667,15 +632,13 @@ app.get("/search", async (req, res) => {
 
     const status = results.length
       ? "<p>検索元: " +
-        escapeHtml(usedEngine) +
+        escapeHtml(engine.name) +
         "（" +
         results.length +
         "件）</p>"
-      : "<p>利用可能な検索サイトから結果を取得できませんでした。</p><ul>" +
-        failures
-          .map(item => "<li>" + escapeHtml(item) + "</li>")
-          .join("") +
-        "</ul>";
+      : "<p class=\"error\">検索結果を取得できませんでした。</p><p>" +
+        escapeHtml(failure) +
+        "</p>";
 
     const html =
       "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
@@ -696,9 +659,27 @@ app.get("/search", async (req, res) => {
       "a:hover{text-decoration:underline}" +
       "p{margin:6px 0;color:#4d5156}" +
       "small{color:#5f6368;overflow-wrap:anywhere}" +
+      ".search-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:18px 0;padding:12px;background:#f8f9fa;border-radius:8px}" +
+      ".search-tools label{font-size:14px}" +
+      ".search-tools select,.search-tools button{font-size:14px;padding:8px 12px;border:1px solid #dadce0;border-radius:6px;background:white;color:#202124}" +
+      ".search-tools button{cursor:pointer;background:#1a73e8;color:white;border-color:#1a73e8}" +
+      ".error{color:#b3261e}" +
       "</style></head><body><main><h1>「" +
       escapeHtml(query) +
       "」の検索結果</h1>" +
+      "<form class=\"search-tools\" action=\"/search\" method=\"get\">" +
+      "<input type=\"hidden\" name=\"q\" value=\"" +
+      escapeHtml(query) +
+      "\">" +
+      "<label for=\"engine\">検索エンジン：</label>" +
+      "<select id=\"engine\" name=\"engine\">" +
+      "<option value=\"bing\"" +
+      (requestedEngine === "bing" ? " selected" : "") +
+      ">Bing</option>" +
+      "<option value=\"duckduckgo\"" +
+      (requestedEngine === "duckduckgo" ? " selected" : "") +
+      ">DuckDuckGo</option>" +
+      "</select><button type=\"submit\">この検索エンジンで検索</button></form>" +
       status +
       (items ? "<ol>" + items + "</ol>" : "") +
       "</main></body></html>";
