@@ -92,6 +92,7 @@
   <script>
     const serverInput = document.getElementById("server");
     const addressInput = document.getElementById("address");
+        const searchEngine = document.getElementById("searchEngine");
     const form = document.getElementById("browseForm");
     const viewer = document.getElementById("viewer");
     const status = document.getElementById("status");
@@ -144,30 +145,33 @@
 
       updateHistoryButtons();
 
-      if (item.startsWith("search:")) {
-        const query = item.slice(7);
+            if (item.startsWith("search:")) {
+        const markerEnd = item.indexOf(":", 7);
+        const provider = markerEnd >= 0
+          ? item.slice(7, markerEnd)
+          : "firecrawl";
+        const query = markerEnd >= 0
+          ? item.slice(markerEnd + 1)
+          : item.slice(7);
+
         addressInput.value = query;
 
-        const googleUrl =
-          "https://www.google.com/search?q=" +
-          encodeURIComponent(query) + "&hl=ja";
+        searchEngine.value = ["firecrawl", "freeserp"].includes(provider)
+          ? provider
+          : "firecrawl";
 
-        const searchTab = window.open(googleUrl, "_blank");
+        viewer.src = base + "/search?provider=" +
+          encodeURIComponent(searchEngine.value) +
+          "&q=" + encodeURIComponent(query);
 
-        if (searchTab) searchTab.opener = null;
-
-        status.textContent = searchTab
-          ? "Google検索を新しいタブで開きました。"
-          : "ポップアップがブロックされました。ブラウザの設定でこのページのポップアップを許可してください。";
-
-        return;
+        status.textContent =
+          searchEngine.options[searchEngine.selectedIndex].text +
+          "で検索中…";
       } else {
         addressInput.value = item;
         viewer.src = base + "/view?url=" + encodeURIComponent(item);
         status.textContent = "ページを読み込み中…";
       }
-    }
-
     form.addEventListener("submit", event => {
       event.preventDefault();
 
@@ -180,7 +184,7 @@
         /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value);
 
       if (!looksLikeUrl) {
-        navigate("search:" + value);
+           navigate("search:" + searchEngine.value + ":" + value);
         return;
       }
 
