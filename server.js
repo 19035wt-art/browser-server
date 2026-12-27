@@ -457,11 +457,6 @@ app.get("/search", async (req, res) => {
       );
     }
 
-    if (data.engine_fallback === true) {
-      throw new Error(
-        "検索サービスが一時的に別の検索インデックスへ切り替わったため、今回は結果を表示できません"
-      );
-    }
 
     const seen = new Set();
     const results = [];
