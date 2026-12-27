@@ -408,66 +408,107 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
   return $.html();
 }
 // FreeSerp APIを使った検索
+// Firecrawl / FreeSerp を使った検索
 app.get("/search", async (req, res) => {
   try {
-    if (typeof req.query.q !== "string") {
-      throw new Error("検索語を入力してください");
+    const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const provider = typeof req.query.provider === "string"
+      ? req.query.provider
+      : "firecrawl";
+
+    if (!query) throw new Error("検索語を入力してください");
+    if (query.length > 200) throw new Error("検索語が長すぎます");
+    if (!["firecrawl", "freeserp"].includes(provider)) {
+      throw new Error("検索サービスの指定が正しくありません");
     }
 
-    const query = req.query.q.trim();
+    let rawResults = [];
 
-    if (!query) {
-      throw new Error("検索語を入力してください");
+    if (provider === "firecrawl") {
+      const apiKey = process.env.FIRECRAWL_API_KEY;
+
+      if (!apiKey) {
+        throw new Error("Renderの環境変数 FIRECRAWL_API_KEY が設定されていません");
+      }
+
+      const response = await fetch("https://api.firecrawl.dev/v2/search", {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + apiKey,
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify({
+          query,
+          limit: 10,
+          sources: ["web"],
+          country: "JP",
+          location: "Japan",
+          safe: true
+        }),
+        signal: AbortSignal.timeout(TIMEOUT_MS)
+      });
+
+      const responseText = await response.text();
+
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          throw new Error("FirecrawlのAPIキーを確認してください");
+        }
+        if (response.status === 429) {
+          throw new Error("Firecrawlの利用制限に達しました。少し待ってから試してください");
+        }
+        throw new Error("Firecrawlのエラー（HTTP " + response.status + "）");
+      }
+
+      let data;
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        throw new Error("Firecrawlの応答を読み取れませんでした");
+      }
+
+      if (data?.success !== true || !Array.isArray(data?.data?.web)) {
+        throw new Error(data?.error || "Firecrawlから検索結果が返されませんでした");
+      }
+
+      rawResults = data.data.web;
+    } else {
+      const apiUrl = new URL("https://freeserp.ai/api.php");
+      apiUrl.searchParams.set("index", "web");
+      apiUrl.searchParams.set("q", query);
+      apiUrl.searchParams.set("lang", "ja");
+      apiUrl.searchParams.set("size", "10");
+
+      const response = await fetchPublic(apiUrl.href, {
+        "Accept": "application/json"
+      });
+
+      if (!String(response.type || "").toLowerCase().includes("application/json")) {
+        throw new Error("FreeSerpからJSON形式以外の応答がありました");
+      }
+
+      let data;
+      try {
+        data = JSON.parse(response.data.toString("utf8"));
+      } catch {
+        throw new Error("FreeSerpの応答を読み取れませんでした");
+      }
+
+      if (!data || data.ok !== true || !Array.isArray(data.results)) {
+        throw new Error(data?.detail || data?.error || "FreeSerpから検索結果が返されませんでした");
+      }
+
+      rawResults = data.results;
     }
-
-    if (query.length > 200) {
-      throw new Error("検索語が長すぎます");
-    }
-
-    // FreeSerp Global API
-    const apiUrl = new URL("https://freeserp.ai/api.php");
-    apiUrl.searchParams.set("index", "web");
-    apiUrl.searchParams.set("q", query);
-    apiUrl.searchParams.set("lang", "ja");
-    apiUrl.searchParams.set("size", "10");
-
-    const response = await fetchPublic(apiUrl.href, {
-      "Accept": "application/json"
-    });
-
-    const contentType = String(response.type || "").toLowerCase();
-
-    if (!contentType.includes("application/json")) {
-      throw new Error("検索サービスからJSON形式以外の応答がありました");
-    }
-
-    let data;
-
-    try {
-      data = JSON.parse(response.data.toString("utf8"));
-    } catch {
-      throw new Error("検索サービスの応答を読み取れませんでした");
-    }
-
-    if (!data || data.ok !== true || !Array.isArray(data.results)) {
-      throw new Error(
-        data?.detail ||
-        data?.error ||
-        "検索サービスから正常な結果が返されませんでした"
-      );
-    }
-
 
     const seen = new Set();
     const results = [];
 
-    for (const item of data.results) {
-      if (!item || typeof item.url !== "string") {
-        continue;
-      }
+    for (const item of rawResults) {
+      if (!item || typeof item.url !== "string") continue;
 
       let destination;
-
       try {
         destination = new URL(item.url);
       } catch {
@@ -477,12 +518,9 @@ app.get("/search", async (req, res) => {
       if (
         !["http:", "https:"].includes(destination.protocol) ||
         destination.username ||
-        destination.password
+        destination.password ||
+        seen.has(destination.href)
       ) {
-        continue;
-      }
-
-      if (seen.has(destination.href)) {
         continue;
       }
 
@@ -494,9 +532,11 @@ app.get("/search", async (req, res) => {
           : destination.hostname;
 
       const description =
-        typeof item.snippet === "string"
-          ? item.snippet.trim().slice(0, 500)
-          : "";
+        typeof item.description === "string"
+          ? item.description.trim().slice(0, 500)
+          : typeof item.snippet === "string"
+            ? item.snippet.trim().slice(0, 500)
+            : "";
 
       results.push({
         title,
@@ -504,96 +544,66 @@ app.get("/search", async (req, res) => {
         description
       });
 
-      if (results.length >= 10) {
-        break;
-      }
+      if (results.length >= 10) break;
     }
 
     const items = results.map(item => {
-      const href =
-        "/view?url=" + encodeURIComponent(item.url);
+      const href = "/view?url=" + encodeURIComponent(item.url);
 
       return (
-        "<li><h2><a href=\"" +
-        escapeHtml(href) +
-        "\">" +
-        escapeHtml(item.title) +
-        "</a></h2>" +
+        "<li><h2><a href=\"" + escapeHtml(href) + "\">" +
+        escapeHtml(item.title) + "</a></h2>" +
         (item.description
           ? "<p>" + escapeHtml(item.description) + "</p>"
           : "") +
-        "<small>" +
-        escapeHtml(item.url) +
-        "</small></li>"
+        "<small>" + escapeHtml(item.url) + "</small></li>"
       );
     }).join("");
 
+    const providerName = provider === "firecrawl" ? "Firecrawl" : "FreeSerp";
+
     const status = results.length
-      ? "<p>検索元: FreeSerp（" +
-        results.length +
-        "件）</p>"
+      ? "<p>検索元: " + providerName + "（" + results.length + "件）</p>"
       : "<p class=\"error\">検索結果が見つかりませんでした。</p>";
 
-    const html =
+    const page =
       "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-      "<meta name=\"viewer-address\" content=\"search:" +
-      escapeHtml(query) +
-      "\">" +
-      "<title>" +
-      escapeHtml(query) +
-      " - 検索</title><style>" +
+      "<meta name=\"viewer-address\" content=\"search:" + escapeHtml(query) + "\">" +
+      "<title>" + escapeHtml(query) + " - 検索</title><style>" +
       "body{margin:0;background:#fff;color:#202124;font:16px/1.6 Arial,sans-serif}" +
       "main{max-width:850px;margin:24px auto;padding:0 20px}" +
-      "h1{font-size:22px;font-weight:400}" +
-      "ol{padding-left:24px}" +
-      "li{margin:24px 0}" +
+      "h1{font-size:22px;font-weight:400}ol{padding-left:24px}li{margin:24px 0}" +
       "h2{font-size:19px;font-weight:400;margin:0}" +
       "a{color:#1a0dab;text-decoration:none}" +
-      "a:hover{text-decoration:underline}" +
-      "p{margin:6px 0;color:#4d5156}" +
-      "small{color:#5f6368;overflow-wrap:anywhere}" +
-      ".error{color:#b3261e}" +
-      "</style></head><body><main><h1>「" +
-      escapeHtml(query) +
-      "」の検索結果</h1>" +
-      status +
+      "a:hover{text-decoration:underline}p{margin:6px 0;color:#4d5156}" +
+      "small{color:#5f6368;overflow-wrap:anywhere}.error{color:#b3261e}" +
+      "</style></head><body><main><h1>「" + escapeHtml(query) +
+      "」の検索結果</h1>" + status +
       (items ? "<ol>" + items + "</ol>" : "") +
       "</main></body></html>";
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("X-Content-Type-Options", "nosniff");
-
     res.setHeader(
       "Content-Security-Policy",
       "default-src 'none'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; form-action 'self'; base-uri 'none'"
     );
 
-    res.send(html);
+    res.send(page);
   } catch (error) {
-    const message = String(
-      error.message || "検索に失敗しました"
-    );
+    const message = String(error.message || "検索に失敗しました");
 
-    const html =
-      "<!doctype html><html lang=\"ja\"><head>" +
-      "<meta charset=\"utf-8\">" +
-      "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-      "<title>検索エラー</title></head><body>" +
-      "<h2>検索できませんでした</h2><p>" +
-      escapeHtml(message) +
-      "</p></body></html>";
-
-    res.status(200).setHeader(
-      "Content-Type",
-      "text/html; charset=utf-8"
-    );
-
+    res.status(200).setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.send(html);
+    res.send(
+      "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
+      "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+      "<title>検索エラー</title></head><body><h2>検索できませんでした</h2><p>" +
+      escapeHtml(message) + "</p></body></html>"
+    );
   }
-});
-app.get("/view", async (req, res) => {
+});app.get("/view", async (req, res) => {
   try {
     if (typeof req.query.url !== "string") {
       throw new Error("URLを入力してください");
