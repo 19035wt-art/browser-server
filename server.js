@@ -407,8 +407,7 @@ function rewriteHtml(html, baseUrl, viewerAddress) {
 
   return $.html();
 }
-
-// Bing・DuckDuckGoのどちらか一方を選択して検索
+// FreeSerp APIを使った検索
 app.get("/search", async (req, res) => {
   try {
     if (typeof req.query.q !== "string") {
@@ -425,195 +424,99 @@ app.get("/search", async (req, res) => {
       throw new Error("検索語が長すぎます");
     }
 
-    const requestedEngine =
-      typeof req.query.engine === "string"
-        ? req.query.engine.toLowerCase()
-        : "bing";
+    // FreeSerp Global API
+    const apiUrl = new URL("https://freeserp.ai/api.php");
+    apiUrl.searchParams.set("index", "web");
+    apiUrl.searchParams.set("q", query);
+    apiUrl.searchParams.set("lang", "ja");
+    apiUrl.searchParams.set("size", "10");
 
-    if (!["bing", "duckduckgo"].includes(requestedEngine)) {
-      throw new Error("検索エンジンの指定が正しくありません");
+    const response = await fetchPublic(apiUrl.href, {
+      "Accept": "application/json"
+    });
+
+    const contentType = String(response.type || "").toLowerCase();
+
+    if (!contentType.includes("application/json")) {
+      throw new Error("検索サービスからJSON形式以外の応答がありました");
     }
 
-    const engines = {
-      bing: {
-        name: "Bing",
-        url: () => {
-          const target = new URL("https://www.bing.com/search");
-          target.searchParams.set("q", query);
-          target.searchParams.set("count", "10");
-          target.searchParams.set("setlang", "ja");
-          target.searchParams.set("cc", "JP");
-          return target.href;
-        }
-      },
-      duckduckgo: {
-        name: "DuckDuckGo",
-        url: () =>
-          "https://html.duckduckgo.com/html/?q=" +
-          encodeURIComponent(query) +
-          "&kl=jp-jp"
-      }
-    };
-
-    const engine = engines[requestedEngine];
-    let results = [];
-    let failure = "";
+    let data;
 
     try {
-      const page = await fetchPublic(engine.url());
+      data = JSON.parse(response.data.toString("utf8"));
+    } catch {
+      throw new Error("検索サービスの応答を読み取れませんでした");
+    }
 
-      if (!page.type.toLowerCase().includes("text/html")) {
-        throw new Error("HTML以外の応答でした");
+    if (!data || data.ok !== true || !Array.isArray(data.results)) {
+      throw new Error(
+        data?.detail ||
+        data?.error ||
+        "検索サービスから正常な結果が返されませんでした"
+      );
+    }
+
+    if (data.engine_fallback === true) {
+      throw new Error(
+        "検索サービスが一時的に別の検索インデックスへ切り替わったため、今回は結果を表示できません"
+      );
+    }
+
+    const seen = new Set();
+    const results = [];
+
+    for (const item of data.results) {
+      if (!item || typeof item.url !== "string") {
+        continue;
       }
 
-      const html = page.data.toString("utf8");
+      let destination;
+
+      try {
+        destination = new URL(item.url);
+      } catch {
+        continue;
+      }
 
       if (
-        /(captcha|unusual traffic|automated queries|verify you are human|アクセスが集中|ロボットではありません)/i.test(html)
+        !["http:", "https:"].includes(destination.protocol) ||
+        destination.username ||
+        destination.password
       ) {
-        throw new Error("検索サイト側で確認画面が表示されました");
+        continue;
       }
 
-      const $ = cheerio.load(html);
-      const found = [];
-      const seen = new Set();
-      const containers = [];
-
-      if (requestedEngine === "duckduckgo") {
-        $(
-          ".result, article[data-testid='result'], div[data-testid='result']"
-        ).each((_, element) => {
-          const box = $(element);
-
-          const anchor = box.find(
-            "a.result__a, a[data-testid='result-title-a'], h2 a, h3 a"
-          ).first();
-
-          if (anchor.length) {
-            containers.push({
-              anchor,
-              title: anchor.text(),
-              container: box
-            });
-          }
-        });
-      } else {
-        $("li.b_algo, .b_algo").each((_, element) => {
-          const box = $(element);
-          const anchor = box.find("h2 a").first();
-
-          if (anchor.length) {
-            containers.push({
-              anchor,
-              title: anchor.text(),
-              container: box
-            });
-          }
-        });
+      if (seen.has(destination.href)) {
+        continue;
       }
 
-      for (const entry of containers) {
-        const title = String(entry.title || "")
-          .replace(/\s+/g, " ")
-          .trim();
+      seen.add(destination.href);
 
-        let href = entry.anchor.attr("href");
+      const title =
+        typeof item.title === "string" && item.title.trim()
+          ? item.title.trim()
+          : destination.hostname;
 
-        if (!title || !href) continue;
+      const description =
+        typeof item.snippet === "string"
+          ? item.snippet.trim().slice(0, 500)
+          : "";
 
-        try {
-          let destination = new URL(href, page.url);
+      results.push({
+        title,
+        url: destination.href,
+        description
+      });
 
-          // DuckDuckGoのリダイレクトURLを変換
-          if (
-            requestedEngine === "duckduckgo" &&
-            destination.hostname.includes("duckduckgo.com")
-          ) {
-            const redirected = destination.searchParams.get("uddg");
-
-            if (redirected) {
-              destination = new URL(redirected);
-            }
-          }
-
-          // BingのリダイレクトURLを変換
-          if (
-            requestedEngine === "bing" &&
-            destination.hostname.includes("bing.com") &&
-            destination.pathname.startsWith("/ck/")
-          ) {
-            let encoded = destination.searchParams.get("u") || "";
-
-            if (encoded.startsWith("a1")) {
-              encoded = encoded
-                .slice(2)
-                .replace(/-/g, "+")
-                .replace(/_/g, "/");
-
-              while (encoded.length % 4) {
-                encoded += "=";
-              }
-
-              try {
-                destination = new URL(
-                  Buffer.from(encoded, "base64").toString("utf8")
-                );
-              } catch {
-                // 変換できないURLはそのまま扱う
-              }
-            }
-          }
-
-          if (!["http:", "https:"].includes(destination.protocol)) {
-            continue;
-          }
-
-          if (
-            /(^|\.)(bing\.com|duckduckgo\.com)$/i.test(
-              destination.hostname
-            )
-          ) {
-            continue;
-          }
-
-          if (seen.has(destination.href)) {
-            continue;
-          }
-
-          seen.add(destination.href);
-
-          const description = entry.container
-            .text()
-            .replace(/\s+/g, " ")
-            .replace(title, "")
-            .trim()
-            .slice(0, 500);
-
-          found.push({
-            title,
-            url: destination.href,
-            description
-          });
-
-          if (found.length >= 10) {
-            break;
-          }
-        } catch {
-          // 不正な検索結果はスキップ
-        }
+      if (results.length >= 10) {
+        break;
       }
-
-      if (!found.length) {
-        throw new Error("検索結果を読み取れませんでした");
-      }
-
-      results = found;
-    } catch (error) {
-      failure = String(error.message || "検索に失敗しました");
     }
 
     const items = results.map(item => {
-      const href = "/view?url=" + encodeURIComponent(item.url);
+      const href =
+        "/view?url=" + encodeURIComponent(item.url);
 
       return (
         "<li><h2><a href=\"" +
@@ -631,14 +534,10 @@ app.get("/search", async (req, res) => {
     }).join("");
 
     const status = results.length
-      ? "<p>検索元: " +
-        escapeHtml(engine.name) +
-        "（" +
+      ? "<p>検索元: FreeSerp（" +
         results.length +
         "件）</p>"
-      : "<p class=\"error\">検索結果を取得できませんでした。</p><p>" +
-        escapeHtml(failure) +
-        "</p>";
+      : "<p class=\"error\">検索結果が見つかりませんでした。</p>";
 
     const html =
       "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">" +
@@ -659,27 +558,10 @@ app.get("/search", async (req, res) => {
       "a:hover{text-decoration:underline}" +
       "p{margin:6px 0;color:#4d5156}" +
       "small{color:#5f6368;overflow-wrap:anywhere}" +
-      ".search-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:18px 0;padding:12px;background:#f8f9fa;border-radius:8px}" +
-      ".search-tools label{font-size:14px}" +
-      ".search-tools select,.search-tools button{font-size:14px;padding:8px 12px;border:1px solid #dadce0;border-radius:6px;background:white;color:#202124}" +
-      ".search-tools button{cursor:pointer;background:#1a73e8;color:white;border-color:#1a73e8}" +
       ".error{color:#b3261e}" +
       "</style></head><body><main><h1>「" +
       escapeHtml(query) +
       "」の検索結果</h1>" +
-      "<form class=\"search-tools\" action=\"/search\" method=\"get\">" +
-      "<input type=\"hidden\" name=\"q\" value=\"" +
-      escapeHtml(query) +
-      "\">" +
-      "<label for=\"engine\">検索エンジン：</label>" +
-      "<select id=\"engine\" name=\"engine\">" +
-      "<option value=\"bing\"" +
-      (requestedEngine === "bing" ? " selected" : "") +
-      ">Bing</option>" +
-      "<option value=\"duckduckgo\"" +
-      (requestedEngine === "duckduckgo" ? " selected" : "") +
-      ">DuckDuckGo</option>" +
-      "</select><button type=\"submit\">この検索エンジンで検索</button></form>" +
       status +
       (items ? "<ol>" + items + "</ol>" : "") +
       "</main></body></html>";
@@ -694,14 +576,28 @@ app.get("/search", async (req, res) => {
 
     res.send(html);
   } catch (error) {
-    res.status(400).send(
-      "<!doctype html><meta charset='utf-8'><h2>検索できませんでした</h2><p>" +
-      escapeHtml(error.message) +
-      "</p>"
+    const message = String(
+      error.message || "検索に失敗しました"
     );
+
+    const html =
+      "<!doctype html><html lang=\"ja\"><head>" +
+      "<meta charset=\"utf-8\">" +
+      "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+      "<title>検索エラー</title></head><body>" +
+      "<h2>検索できませんでした</h2><p>" +
+      escapeHtml(message) +
+      "</p></body></html>";
+
+    res.status(200).setHeader(
+      "Content-Type",
+      "text/html; charset=utf-8"
+    );
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(html);
   }
 });
-
 app.get("/view", async (req, res) => {
   try {
     if (typeof req.query.url !== "string") {
