@@ -14,6 +14,238 @@ const { readStreamPrefix } = require("./read-stream-prefix");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// ビューアー画面（旧 chromebook.html）
+const VIEWER_HTML = String.raw`<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Webビューア</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: #202124;
+      background: #f1f3f4;
+      font: 16px Arial, sans-serif;
+    }
+    header {
+      display: grid;
+      gap: 10px;
+      padding: 16px;
+      background: #fff;
+      border-bottom: 1px solid #dadce0;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      width: min(100%, 1100px);
+      margin: 0 auto;
+    }
+    input {
+      min-width: 0;
+      flex: 1;
+      padding: 12px;
+      border: 1px solid #c4c7c5;
+      border-radius: 6px;
+      font-size: 16px;
+    }
+    #address { flex: 3; }
+    button {
+      padding: 10px 16px;
+      border: 0;
+      border-radius: 6px;
+      color: white;
+      background: #1a73e8;
+      font-size: 15px;
+    }
+    button:disabled { opacity: .5; }
+    #status {
+      width: min(100%, 1100px);
+      margin: 0 auto;
+      color: #5f6368;
+      font-size: 13px;
+    }
+    main { padding: 12px; }
+    iframe {
+      display: block;
+      width: min(100%, 1200px);
+      height: calc(100vh - 150px);
+      min-height: 360px;
+      margin: 0 auto;
+      border: 1px solid #dadce0;
+      border-radius: 8px;
+      background: white;
+    }
+    @media (max-width: 640px) {
+      .row { flex-wrap: wrap; }
+      #address { flex-basis: 100%; }
+      iframe { height: calc(100vh - 205px); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <form class="row" id="browseForm">
+      <input id="address" type="text" aria-label="URLまたは検索語"
+        placeholder="URL または検索語" required>
+      <select id="searchEngine" aria-label="検索サービス">
+        <option value="firecrawl">Firecrawl</option>
+        <option value="freeserp">FreeSerp</option>
+      </select>
+      <button type="submit">開く</button>
+      <button id="back" type="button" disabled>戻る</button>
+      <button id="forward" type="button" disabled>進む</button>
+      <button id="openDirect" type="button">直接開く</button>
+    </form>
+    <p id="status" role="status">URLまたは検索語を入力してください。</p>
+  </header>
+  <main>
+    <iframe id="viewer" title="Webページ"
+      sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+  </main>
+  <script>
+    const addressInput = document.getElementById("address");
+        const searchEngine = document.getElementById("searchEngine");
+    const form = document.getElementById("browseForm");
+    const viewer = document.getElementById("viewer");
+    const status = document.getElementById("status");
+    const back = document.getElementById("back");
+    const forward = document.getElementById("forward");
+    const openDirect = document.getElementById("openDirect");
+
+    let history = [];
+    let historyIndex = -1;
+
+    function updateHistoryButtons() {
+      back.disabled = historyIndex <= 0;
+      forward.disabled = historyIndex >= history.length - 1;
+    }
+
+    function navigate(item, save = true) {
+      if (save) {
+        history = history.slice(0, historyIndex + 1);
+        history.push(item);
+        historyIndex = history.length - 1;
+      }
+
+      updateHistoryButtons();
+
+            if (item.startsWith("search:")) {
+        const markerEnd = item.indexOf(":", 7);
+        const provider = markerEnd >= 0
+          ? item.slice(7, markerEnd)
+          : "firecrawl";
+        const query = markerEnd >= 0
+          ? item.slice(markerEnd + 1)
+          : item.slice(7);
+
+        addressInput.value = query;
+
+        searchEngine.value = ["firecrawl", "freeserp"].includes(provider)
+          ? provider
+          : "firecrawl";
+
+        viewer.src = "/search?provider=" +
+          encodeURIComponent(searchEngine.value) +
+          "&q=" + encodeURIComponent(query);
+
+        status.textContent =
+          searchEngine.options[searchEngine.selectedIndex].text +
+          "で検索中…";
+      } else {
+        addressInput.value = item;
+        viewer.src = "/view?url=" + encodeURIComponent(item);
+        status.textContent = "ページを読み込み中…";
+      }
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+
+      const value = addressInput.value.trim();
+      if (!value) return;
+
+      const looksLikeUrl =
+        /^https?:\/\//i.test(value) ||
+        /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:[/?#]|$)/i.test(value) ||
+        /^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value);
+
+      // node.js などのファイル名風の語は検索する
+      const looksLikeFile = /^[\w.-]+\.(?:js|json|html|css)$/i.test(value);
+
+      if (!looksLikeUrl || looksLikeFile) {
+           navigate("search:" + searchEngine.value + ":" + value);
+        return;
+      }
+
+      try {
+        const url = new URL(
+          /^https?:\/\//i.test(value) ? value : "https://" + value
+        );
+
+        if (!["http:", "https:"].includes(url.protocol)) throw new Error();
+
+        navigate(url.href);
+      } catch {
+        status.textContent = "URLを確認してください。";
+      }
+    });
+
+    viewer.addEventListener("load", () => {
+      if (viewer.src && viewer.src !== "about:blank") {
+        status.textContent = "表示しました。";
+      }
+    });
+
+    back.addEventListener("click", () => {
+      if (historyIndex > 0) {
+        navigate(history[--historyIndex], false);
+      }
+    });
+
+    forward.addEventListener("click", () => {
+      if (historyIndex < history.length - 1) {
+        navigate(history[++historyIndex], false);
+      }
+    });
+
+    openDirect.addEventListener("click", () => {
+      const value = addressInput.value.trim();
+
+      try {
+        const url = new URL(
+          /^https?:\/\//i.test(value) ? value : "https://" + value
+        );
+
+        if (
+          !["http:", "https:"].includes(url.protocol) ||
+          url.username ||
+          url.password
+        ) {
+          throw new Error();
+        }
+
+        window.open(url.href, "_blank", "noopener,noreferrer");
+
+        status.textContent =
+          "Chromebookから直接開きました。ポップアップがブロックされた場合は許可してください。";
+      } catch {
+        status.textContent =
+          "直接開くには、認証情報を含まない有効なWebサイトURLを入力してください。";
+      }
+    });
+
+    updateHistoryButtons();
+  </script>
+</body>
+</html>
+`;
+
+app.get(["/", "/chromebook.html"], (req, res) => {
+  res.type("html").send(VIEWER_HTML);
+});
+
 app.use(express.static(path.join(__dirname, "public")));
 
 const MAX_BYTES = 5 * 1024 * 1024;
