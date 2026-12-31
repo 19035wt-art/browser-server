@@ -161,8 +161,9 @@ form.addEventListener("submit", event => {
   const isUrl =
     /^https?:\/\//i.test(value) ||
     /^(?:localhost(?::\d+)?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$))/i.test(value);
+  const looksLikeFile = /^[\w.-]+\.(?:js|json|html|css)$/i.test(value);
 
-  if (isUrl) {
+  if (isUrl && !looksLikeFile) {
     openPage(value);
   } else {
     searchPage(value);
