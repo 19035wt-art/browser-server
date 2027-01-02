@@ -422,9 +422,6 @@ app.get("/search", async (req, res) => {
       throw new Error("検索サービスの指定が正しくありません");
     }
 
-    // 日本語（かな・漢字）の検索語だけ日本向けにする
-    const isJapanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(query);
-
     let rawResults = [];
 
     if (provider === "firecrawl") {
@@ -445,7 +442,8 @@ app.get("/search", async (req, res) => {
           query,
           limit: 10,
           sources: ["web"],
-          ...(isJapanese ? { country: "JP", location: "Japan" } : {}),
+          country: "JP",
+          location: "Japan",
           safe: true
         }),
         signal: AbortSignal.timeout(TIMEOUT_MS)
@@ -479,7 +477,7 @@ app.get("/search", async (req, res) => {
       const apiUrl = new URL("https://freeserp.ai/api.php");
       apiUrl.searchParams.set("index", "web");
       apiUrl.searchParams.set("q", query);
-      if (isJapanese) apiUrl.searchParams.set("lang", "ja");
+      apiUrl.searchParams.set("lang", "ja");
       apiUrl.searchParams.set("size", "10");
 
       const response = await fetchPublic(apiUrl.href, {
